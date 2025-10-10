@@ -87,18 +87,33 @@ Wsdl._generateSoapMessage = function(ctx, soapVersion) {
 			el.appendChild(document.createTextNode('[' + this.type.local + ']'));
 		});
 	} else {
-		// assert message.parts.length == 0
-		// assert message.parts[0].name == 'parameters'
-		if (!body.parts)
-			body.parts = message.parts[0].name;
-		for (var i = 0, n = message.parts.length; i < n; ++i) {
-			var part = message.parts[i];
-			if (part.name == body.parts) {
-				var el = ctx.wsdl.generator.writeXml(part.element).documentElement;
-				bodyEl.appendChild(doc.importNode(el));
-			}
-		}
+	  // document style
+	  if (!body.parts && message.parts.length) {
+	    body.parts = message.parts[0].name;
+	  }
+
+	  for (var i = 0, n = message.parts.length; i < n; ++i) {
+	    var part = message.parts[i];
+	    try {
+	      // pokud je definován element, použij generator
+	      if (part.element) {
+	        var el = ctx.wsdl.generator.writeXml(part.element).documentElement;
+	        bodyEl.appendChild(doc.importNode(el, true));
+	      } else {
+	        // fallback – vygeneruj placeholder podle typu
+	        var el = doc.createElementNS(ctx.operation.name.ns, part.name || part.type.local);
+	        el.appendChild(doc.createTextNode('[' + (part.type ? part.type.local : 'string') + ']'));
+	        bodyEl.appendChild(el);
+	      }
+	    } catch (e) {
+	      console.warn('SOAP part generation failed for', part.name, e);
+	      var el = doc.createElementNS(ctx.operation.name.ns, part.name || 'param');
+	      el.appendChild(doc.createTextNode('[string]'));
+	      bodyEl.appendChild(el);
+	    }
+	  }
 	}
+
 
 	return doc;
 };
