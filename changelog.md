@@ -1,3 +1,29 @@
+1.5
+	- Based on the Manifest V3 version of the original project
+	- The popup hands the WSDL and XSD files over to the editor, so the editor
+	  works for local files and pages behind a login, and survives reloading
+	- Removed the "tabs" permission and the web accessible resources; added
+	  a strict content security policy
+	- Only the extension pages may ask the service worker to open the editor
+	- Imported XSD files are resolved as URLs; a WSDL from the web cannot import
+	  local files
+	- Imports from all schemas in the WSDL are loaded (each file once), so the
+	  ZIP download contains the XSD files too
+	- SOAP 1.1: quoted SOAPAction header; SOAP 1.2: the action is sent in the
+	  Content-Type header; the Content-Type header is not duplicated anymore
+	- Parts referring to a type (RPC and document style) are generated from
+	  the type; the "parts" attribute of soap:body is respected
+	- RPC style: wrapper in the soap:body namespace, unqualified part accessors
+	- Fixed crash on recursive schema types ("elem.clone is not a function")
+	  and wrong output when one element was used in more places
+	- Unprefixed type names in schemas with the default XSD namespace work
+	- A part that cannot be generated is reported by a comment, the rest of the
+	  message is still generated
+	- Editor shows the HTTP status and any response (non-XML too), the Go
+	  button is disabled while the request is running
+	- Popup shows a message instead of an empty window when there is no WSDL
+	- jQuery updated from 1.7.2 to 3.8.0; mousewheel plugin adapted
+	  ($.event.handle was removed in jQuery 1.9)
 0.0.0.13
 	- Better XML recognition (works with XML Tree extension now)
 0.0.0.12

@@ -1,11 +1,15 @@
 var App = {
 	url: null,
 
-	initializeCanvasImages: function() {
-	  // původní šipky Canvas API – Chrome už nepodporuje
-	  return;
+	// Runs the callback with the tab the popup was opened from.
+	withActiveTab: function(callback) {
+		chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
+			if (tabs.length)
+				callback(tabs[0]);
+		});
 	},
 
+	// Initializes scroller.
 	initializeScroller: function() {
 		$('body').addClass('scroller');
 		$('#tree').wrap(
@@ -25,64 +29,85 @@ var App = {
 		}, 500);
 	},
 
+	// Downloads data interactively.
 	downloadFile: function(name, data) {
+		// if in extension, the content page must download the file
 		if (chrome.tabs) {
-			chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-				if (tabs[0])
-					chrome.tabs.sendMessage(tabs[0].id, {
-						command: 'download',
-						name: name,
-						data: data
-					});
+			App.withActiveTab(function(tab) {
+				chrome.tabs.sendMessage(tab.id, {
+					command: 'download',
+					name: name,
+					data: data
+				}, function() { });
 			});
+		// otherwise, dispatch download
 		} else {
 			var a = document.createElement('a');
 			a.download = name;
 			a.href = data;
-			a.click();
+			var ev = document.createEvent('MouseEvents');
+			ev.initEvent('click', true, true);
+			a.dispatchEvent(ev);
 		}
 	},
 
+	// Gets the WSDL file.
 	getWSDL: function(callback) {
-		if (chrome.tabs) {
-			chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-				if (!tabs[0]) return;
-				chrome.tabs.sendMessage(tabs[0].id, { command: 'getXml' }, function(data) {
-					callback(null, data);
+		// if in extension, the WSDL is retrieved via content page
+		if (chrome.tabs)
+			App.withActiveTab(function(tab) {
+				chrome.tabs.sendMessage(tab.id, { command: 'getXml' }, function(data) {
+					if (chrome.runtime.lastError || !data || !data.xml) {
+						callback(new Error('WSDL was not found on this page. Try to reload the page.'));
+						return;
+					}
+					// the URL is needed to resolve the imported XSD files
+					App.url = data.url || tab.url;
+					callback(null, data.xml);
 				});
 			});
-		} else {
-			$.ajax({
-				url: App.url,
-				dataType: 'text',
-				success: function(data) { callback(null, data); },
-				error: function() { callback(new Error('Failed to load data from url: ' + App.url)); }
+		// otherwise, it is downloaded from the specified URL
+		else
+			Wsdl.request({ url: App.url }, function(result) {
+				if (result.ok)
+					callback(null, result.text);
+				else
+					callback(new Error('Failed to load data from url: ' + App.url));
 			});
-		}
 	},
 
+	// Gets the URL of the WSDL file. Useful to determine base URL when
+	// downloading the imported XSD files.
 	getUrl: function(callback) {
-		if (chrome.tabs) {
-			chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-				callback(tabs[0] ? tabs[0].url : '');
-			});
-		} else callback(App.url);
+		callback(App.url);
 	},
 
+	// Shows a message instead of the tree.
+	showMessage: function(text) {
+		$('#tree').empty().append($('<p class="message">').text(text));
+	},
+
+	// Creates a valid filename from the URL.	
 	getFilenameFromURL: function(url, ext) {
-		var name = url.substring(url.lastIndexOf('/') + 1).replace(/[^a-z0-9\-\.]/gi, '_');
-		if (ext && !name.endsWith(ext)) name += ext;
+		var name = url
+			.substring(url.lastIndexOf('/') + 1)
+			.replace(/[^a-z0-9\-\.]/gi, '_');
+		if (ext && name.substr(-ext.length) != ext)
+			name += ext;
 		return name;
 	},
 
+	// Creates a unique address for the requested string.
 	address: function(addresses, requested) {
-		var original = requested, index = 1;
+		var original = requested;
+		var index = 1;
 		while (addresses.hasOwnProperty(requested))
 			requested = original + ' (' + (++index) + ')';
 		addresses[requested] = true;
 		return '#/' + requested;
 	},
 
+	// Sorts array of objects by qualified name in the "name" property.
 	sort: function(arr) {
 		arr.sort(function(a, b) {
 			return a.name.local.localeCompare(b.name.local);
@@ -90,9 +115,10 @@ var App = {
 		return arr;
 	},
 
+	// Appends HTML content (a tree with services, ports and operations).
 	createTree: function(wsdl) {
-		var addresses = {};
-		var $servicesUl = $('<ul class="collapsible">');
+		var addresses = new Object;
+		var $servicesUl = $('<ul class="collapsible">')
 		$.each(App.sort(wsdl.services), function() {
 			var service = this;
 			var $serviceLi = $('<li>')
@@ -101,24 +127,30 @@ var App = {
 						$('<a id="wsdl">')
 							.attr('href', App.address(addresses, 'download'))
 							.text(this.name.local)
-							.data('ctx', { wsdl: wsdl, service: service })
-					)
+							.data('ctx', {
+								wsdl: wsdl,
+								service: service
+							}))
 				)
 				.appendTo($servicesUl);
 			var $portsUl = $('<ul class="collapsible">').appendTo($serviceLi);
 			$.each(App.sort(this.ports), function() {
 				var port = this;
 				var $portLi = $('<li>')
-					.append($('<span>').text(this.name.local))
+					.append(
+						$('<span>')
+							.text(this.name.local)
+					)
 					.prop('title', this.description)
 					.appendTo($portsUl);
 				var binding = wsdl.bindings[this.binding.full];
-				if (binding) {
-					var portType = wsdl.portTypes[binding.type.full];
+				var portType = binding && wsdl.portTypes[binding.type.full];
+				if (portType) {
 					var $operationsUl = $('<ul class="operations">').appendTo($portLi);
 					$.each(App.sort(binding.operations), function() {
 						var operation = this;
 						var portTypeOperation = portType.operations[this.name.full];
+						var description = this.description || (portTypeOperation && portTypeOperation.description) || '';
 						var address = App.address(addresses, [service.name.local, port.name.local, operation.name.local].join('/'));
 						var $operationLi = $('<li>')
 							.append(
@@ -136,7 +168,7 @@ var App = {
 										operation: operation
 									})
 							)
-							.prop('title', this.description || portTypeOperation.description)
+							.prop('title', description)
 							.appendTo($operationsUl);
 					});
 				}
@@ -144,37 +176,38 @@ var App = {
 		});
 		$servicesUl.find('ul.collapsible>li>ul').parents().addClass('expanded');
 		$servicesUl.appendTo($('#tree'));
+		if (!wsdl.services.length)
+			App.showMessage('No services were found in the WSDL.');
 
-		if (chrome.tabs) App.initializeScroller();
+		if (chrome.tabs)
+			App.initializeScroller();
 	},
 
+	// Opens an editor.
 	openEditor: function(opts) {
-	  // načteme XML z aktuálního tabu a pošleme spolu s požadavkem
-	  chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
-	    if (!tabs[0]) return;
-	    chrome.tabs.sendMessage(tabs[0].id, { command: 'getXml' }, (xmlContent) => {
-	      chrome.runtime.sendMessage({
-	        command: 'openEditor',
-	        url: opts.url,
-	        address: opts.address,
-	        title: opts.title,
-	        xml: xmlContent
-	      });
-	    });
-	  });
+		var req = $.extend(opts, {
+			command: 'openEditor'
+		});
+		if (!chrome.runtime || !chrome.runtime.sendMessage) {
+			console.log(req);
+			return;
+		}
+		chrome.runtime.sendMessage(req, function() {
+			void chrome.runtime.lastError;
+		});
 	},
 
-
+	// Called when WSDL is read.
 	onReceiveWSDL: function(err, data) {
 		if (err) {
-			alert(err.message);
+			App.showMessage(err.message);
 			return;
 		}
 		App.getUrl(function(url) {
 			Wsdl.parse(url, data, false, App.createTree);
 		});
 	},
-
+	
 	onListItemClick: function() {
 		var $this = $(this).parent();
 		if ($this.hasClass('collapsed'))
@@ -183,11 +216,25 @@ var App = {
 			$this.removeClass('expanded').addClass('collapsed');
 		return false;
 	},
-
+	
+	generateFilename: function(names, url, ext) {
+		var i = 0;
+		var name = App.getFilenameFromURL(url);
+		if (!name)
+			name = 'file';
+		while (names.hasOwnProperty(name + ext))
+			name = name + '.' + (++i);
+		names[name + ext] = true;
+		return name + ext;
+	},
+	
 	onServiceClick: function(e) {
-		e.preventDefault();
 		var ctx = $(this).data('ctx');
 		var wsdl = ctx.wsdl;
+
+		e.stopImmediatePropagation();
+		e.preventDefault();
+
 		App.getUrl(function(url) {
 			wsdl._parseSchema(url, function() {
 				var zipName = App.getFilenameFromURL(url, '.zip');
@@ -195,39 +242,46 @@ var App = {
 					App.downloadFile(zipName, wsdl.zip);
 					return;
 				}
-				var names = {};
+
+				var gen = App.generateFilename;
+				var names = new Object;
 				var zip = new JSZip();
-				zip.file(App.getFilenameFromURL(url, '.wsdl'), wsdl.text || '');
+				zip.file(gen(names, url, '.wsdl'), wsdl.text || '');
 				for (var i = 0, imports = wsdl.imports, n = imports.length; i < n; ++i)
-					zip.file(App.getFilenameFromURL(imports[i].location, '.xsd'), imports[i].text || '');
+					zip.file(gen(names, imports[i].location, '.xsd'), imports[i].text || '');
 				wsdl.zip = 'data:application/zip;base64,' + zip.generate();
 				App.downloadFile(zipName, wsdl.zip);
 			});
 		});
 	},
-
+	
 	onOperationClick: function(e) {
 		e.preventDefault();
 		var ctx = $(this).data('ctx');
 		App.getUrl(function(url) {
+			// downloads the imported XSD files, so they are handed over to the
+			// editor together with the WSDL
 			ctx.wsdl._parseSchema(url, function() {
 				App.openEditor({
 					title: ctx.operation.name.local,
 					address: ctx.address,
-					url: ctx.wsdl.url
+					url: ctx.wsdl.url,
+					resources: ctx.wsdl.resources
 				});
 			});
 		});
 	},
-
+	
 	run: function() {
-		this.initializeCanvasImages();
 		$(document).on('click', 'ul.collapsible li>span:first-child', this.onListItemClick);
 		$(document).on('click', 'a[id=wsdl]', this.onServiceClick);
 		$(document).on('click', 'ul.operations>li>a', this.onOperationClick);
-
-		App.getWSDL(App.onReceiveWSDL);
+		
+		document.addEventListener('DOMContentLoaded', function() {
+			App.getWSDL(App.onReceiveWSDL);
+		});
 	}
 };
 
 App.run();
+

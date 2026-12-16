@@ -8,12 +8,21 @@ files in single ZIP file.
 ## Permissions
 
 Your data on all websites
-:	Used to check whether the current website contains the WSDL definition.
+:	Used to check whether the current website contains the WSDL definition,
+	to download the imported XSD files and to send the SOAP requests from
+	the editor to the service.
 
-Your tabs and browsing activity
-:	The popup needs to access the tab to open the editor for SOAP request.
+Storage
+:	The WSDL and XSD files are handed over from the popup to the editor tab
+	in the session storage of the extension. They are removed as soon as the
+	editor reads them (or after 10 minutes) and never leave the browser.
 
-We do not collect nor send any information.
+We do not collect nor send any information. Requests are sent only to the
+addresses from the WSDL (or the address you enter in the editor).
+
+To use Wizdler with local WSDL files (`file://`), enable *Allow access to file
+URLs* in the extension details. Imported XSD files are read from the local disk
+only when the WSDL itself is a local file.
 
 ## Features
 

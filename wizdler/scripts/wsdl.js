@@ -1,5 +1,7 @@
 // WSDL document
-function Wsdl(url, text) {
+// resources: optional map url -> text of already downloaded files (WSDL, XSD)
+// used as a cache, so they are not downloaded again.
+function Wsdl(url, text, resources) {
 	this.url = url;
 	this.text = text;
 	this.messages = new Object;
@@ -9,6 +11,10 @@ function Wsdl(url, text) {
 	this.imports = new Array;
 
 	this.resources = new Object;
+	if (resources)
+		for (var x in resources)
+			if (Object.prototype.hasOwnProperty.call(resources, x) && typeof resources[x] == 'string')
+				this.resources[x] = resources[x];
 	this.resources[url] = text;
 }
 
@@ -23,26 +29,104 @@ Wsdl.ns = {
 	schema: 'http://www.w3.org/2001/XMLSchema'
 };
 
-// Gets directory from the URL
-Wsdl._getDirectory = function(url) {
-	return url.substr(0, url.lastIndexOf('/'));
+// Resolves the location of an imported resource against the URL of the
+// document that references it. Returns null if the location cannot be used:
+// only http(s) and file URLs are allowed, and a file URL only when the
+// referencing document is a local file itself, so a WSDL from the web cannot
+// make the extension read local files.
+Wsdl._resolveURL = function(baseURL, location) {
+	var url;
+	try {
+		url = new URL(location, baseURL);
+	} catch (e) {
+		return null;
+	}
+	var base = null;
+	try {
+		base = new URL(baseURL);
+	} catch (e) {
+	}
+	switch (url.protocol) {
+		case 'http:':
+		case 'https:':
+			break;
+		case 'file:':
+			if (!base || base.protocol != 'file:')
+				return null;
+			break;
+		default:
+			return null;
+	}
+	url.hash = '';
+	return url.href;
 };
 
-Wsdl._combineURL = function(baseURL, url) {
-	// if url is absolute, do nothing
-	if (/^(?:https?|file):\/\/|^\//.test(url))
-		return url;
-	// otherwise return combined url
-	return baseURL + '/' + url.replace(/^\//, '');
+// Sends an HTTP request using XMLHttpRequest. Works for file:// URLs too (when
+// the access to file URLs is allowed for the extension), where XHR reports
+// status 0 on success.
+//   opts: { url, method, headers, contentType, body }
+//   callback(result): result = { ok, status, statusText, text, contentType }
+Wsdl.request = function(opts, callback) {
+	var done = false;
+	var finish = function(result) {
+		if (done)
+			return;
+		done = true;
+		callback(result);
+	};
+	var fail = function(message) {
+		finish({ ok: false, status: 0, statusText: message, text: '', contentType: null });
+	};
+	var isFile = /^file:/i.test(opts.url);
+	var xhr = new XMLHttpRequest;
+	try {
+		xhr.open(opts.method || 'GET', opts.url, true);
+		if (opts.contentType)
+			xhr.setRequestHeader('Content-Type', opts.contentType);
+		var headers = opts.headers;
+		if (headers)
+			for (var x in headers)
+				if (Object.prototype.hasOwnProperty.call(headers, x))
+					xhr.setRequestHeader(x, headers[x]);
+	} catch (e) {
+		fail(e.message);
+		return;
+	}
+	xhr.onload = function() {
+		var text = xhr.responseText || '';
+		var ok = (xhr.status >= 200 && xhr.status < 300) || (isFile && xhr.status === 0 && text !== '');
+		finish({
+			ok: ok,
+			status: xhr.status,
+			statusText: xhr.statusText,
+			text: text,
+			contentType: xhr.getResponseHeader('Content-Type')
+		});
+	};
+	xhr.onerror = function() {
+		fail('Network error');
+	};
+	xhr.ontimeout = function() {
+		fail('Timeout');
+	};
+	try {
+		xhr.send(opts.body == null ? null : opts.body);
+	} catch (e) {
+		fail(e.message);
+	}
 };
 
 // Parses WSDL.
-Wsdl.parse = function(url, text, loadSchema, callback, scope) {
-	var wsdl = new Wsdl(url, text);
+// loadSchema: when false, the XSD imports are not downloaded now; they are
+// downloaded on demand by calling _parseSchema.
+// resources: optional cache of already downloaded files (see Wsdl constructor).
+Wsdl.parse = function(url, text, loadSchema, callback, scope, resources) {
+	var wsdl = new Wsdl(url, text, resources);
 	wsdl._parseWSDL(url, function() {
-		if (!loadSchema)
-			wsdl._loaded = true;
-		wsdl._parseSchema(url, callback, scope, [wsdl]);
+		if (loadSchema)
+			wsdl._parseSchema(url, callback, scope, [wsdl]);
+		else
+			wsdl._apply(callback, scope, [wsdl]);
 	}, scope);
 	return wsdl;
 };
@@ -58,101 +142,136 @@ Wsdl.format = {
 	}
 };
 
+// Makes the text safe to be used inside of an XML comment ("--" is not allowed).
+Wsdl._commentText = function(text) {
+	return ' ' + String(text).replace(/-(?=-)/g, '- ') + ' ';
+};
+
+// Creates an XML comment.
+Wsdl._comment = function(doc, text) {
+	return doc.createComment(Wsdl._commentText(text));
+};
+
+// Generates the sample XML for a message part. A part refers either to a global
+// element (document style) or to a type (RPC style; some document style WSDLs
+// use it too). A part with a type is written as an unqualified element named
+// after the part.
+Wsdl._writePart = function(generator, part) {
+	if (part.element)
+		return generator.writeXml(part.element).documentElement;
+	return generator.writeTypeXml(null, part.name, part.type).documentElement;
+};
+
+// Appends the sample XML of the part to the parent; if it cannot be generated,
+// appends a comment with the reason, so the rest of the message is still usable.
+Wsdl._appendPart = function(parentEl, generator, part) {
+	var doc = parentEl.ownerDocument;
+	try {
+		parentEl.appendChild(doc.importNode(Wsdl._writePart(generator, part), true));
+	} catch (e) {
+		parentEl.appendChild(Wsdl._comment(doc, 'Part "' + part.name + '" could not be generated: ' + e.message));
+	}
+};
+
+// Gets the parts of the message listed in the space separated "parts"
+// attribute; all parts if the attribute is missing.
+Wsdl._selectParts = function(message, parts) {
+	if (!parts)
+		return message.parts;
+	var names = parts.split(/\s+/);
+	return $.grep(message.parts, function(part) {
+		return names.indexOf(part.name) != -1;
+	});
+};
+
 Wsdl._generateSoapMessage = function(ctx, soapVersion) {
 	var ns = Wsdl.ns[soapVersion + 'Env'];
+	var generator = ctx.wsdl.generator;
+	if (!generator)
+		throw new Error('The XML schema of the WSDL was not loaded.');
+	var input = ctx.operation.input[soapVersion];
+	if (!input)
+		throw new Error('The operation has no SOAP input.');
 	var doc = document.implementation.createDocument(ns, 'Envelope', null);
+
 	// SOAP headers
-	var headers = ctx.operation.input[soapVersion].headers;
+	var headers = input.headers;
 	if (headers.length) {
 		var hdr = doc.createElementNS(ns, 'Header');
 		doc.documentElement.appendChild(hdr);
-		for (var i = 0, n = headers.length; i < n; ++i) {
-			var message = ctx.wsdl.messages[headers[i].message.full];
-			var el = ctx.wsdl.generator.writeXml(message.parts[0].element).documentElement;
-			hdr.appendChild(doc.importNode(el));
-		}
+		$.each(headers, function() {
+			var message = ctx.wsdl.messages[this.message.full];
+			if (!message) {
+				hdr.appendChild(Wsdl._comment(doc, 'Header message was not found: ' + this.message.full));
+				return;
+			}
+			var parts = Wsdl._selectParts(message, this.parts);
+			if (parts.length)
+				Wsdl._appendPart(hdr, generator, parts[0]);
+		});
 	}
 
 	// SOAP body
-	var message = ctx.wsdl.messages[ctx.portTypeOperation.input.full];
 	var bodyEl = doc.createElementNS(ns, 'Body');
 	doc.documentElement.appendChild(bodyEl);
-	var body = ctx.operation.input[soapVersion].body;
+	var message = ctx.portTypeOperation && ctx.wsdl.messages[ctx.portTypeOperation.input.full];
+	if (!message) {
+		bodyEl.appendChild(Wsdl._comment(doc, 'Input message of the operation was not found.'));
+		return doc;
+	}
+	var body = input.body || {};
+	var parts = Wsdl._selectParts(message, body.parts);
 	if (ctx.operation[soapVersion].style == 'rpc') {
-		var wrapper = doc.createElementNS(ctx.operation.name.ns, ctx.operation.name.local);
+		// the wrapper element is in the namespace from soap:body (WS-I BP R2717),
+		// the part accessors are unqualified (WS-I BP R2735)
+		var wrapper = doc.createElementNS(body.namespace || ctx.operation.name.ns, ctx.operation.name.local);
 		bodyEl.appendChild(wrapper);
-		$.each(message.parts, function() {
-			var el = doc.createElementNS(ctx.operation.name.ns, this.name);
-			wrapper.appendChild(el);
-			el.appendChild(document.createTextNode('[' + this.type.local + ']'));
+		$.each(parts, function() {
+			Wsdl._appendPart(wrapper, generator, this);
 		});
 	} else {
-	  // document style
-	  if (!body.parts && message.parts.length) {
-	    body.parts = message.parts[0].name;
-	  }
-
-	  for (var i = 0, n = message.parts.length; i < n; ++i) {
-	    var part = message.parts[i];
-	    try {
-	      // pokud je definován element, použij generator
-	      if (part.element) {
-	        var el = ctx.wsdl.generator.writeXml(part.element).documentElement;
-	        bodyEl.appendChild(doc.importNode(el, true));
-	      } else {
-	        // fallback – vygeneruj placeholder podle typu
-	        var el = doc.createElementNS(ctx.operation.name.ns, part.name || part.type.local);
-	        el.appendChild(doc.createTextNode('[' + (part.type ? part.type.local : 'string') + ']'));
-	        bodyEl.appendChild(el);
-	      }
-	    } catch (e) {
-	      console.warn('SOAP part generation failed for', part.name, e);
-	      var el = doc.createElementNS(ctx.operation.name.ns, part.name || 'param');
-	      el.appendChild(doc.createTextNode('[string]'));
-	      bodyEl.appendChild(el);
-	    }
-	  }
+		$.each(parts, function() {
+			Wsdl._appendPart(bodyEl, generator, this);
+		});
 	}
-
 
 	return doc;
 };
 
 Wsdl.generateRequest = function(ctx) {
-	// nastav adresu a text
 	var request = {
 		method: 'POST',
 		url: '',
 		headers: new Object,
+		contentType: null,
 		body: ''
 	};
-	if (ctx.operation && ctx.operation.input) {
-		if (ctx.operation.soap12) {
-			request.url = ctx.port.soap12.address;
-			if (ctx.operation.soap12.hasOwnProperty('action')) {
-			    request.headers['SOAPAction'] = ctx.operation.soap12.action;
-			    request.headers['Content-Type'] = 'application/soap+xml; charset="utf-8"';
-			}
-			try {
-				request.body = Wsdl.format.xml(Wsdl._generateSoapMessage(ctx, 'soap12'));
-			} catch (e) {
-				request.body = e.message;
-			}
-		} else if (ctx.operation.soap) {
-			request.url = ctx.port.soap.address;
-			if (ctx.operation.soap.hasOwnProperty('action')) {
-			    request.headers['SOAPAction'] = ctx.operation.soap.action;
-			    request.headers['Content-Type'] = 'text/xml; charset="utf-8"';
-			}
-			try {
-				request.body = Wsdl.format.xml(Wsdl._generateSoapMessage(ctx, 'soap'));
-			} catch (e) {
-				request.body = e.message;
-			}
-		} else if (ctx.operation.http) {
-			request.method = ctx.binding.http.verb;
-			request.url = ctx.port.http.address + ctx.operation.http.location;
+	var operation = ctx.operation;
+	if (!operation || !operation.input)
+		return request;
+
+	var version = operation.soap12 ? 'soap12' : operation.soap ? 'soap' : null;
+	if (version) {
+		var port = ctx.port[version];
+		request.url = (port && port.address) || '';
+		// the action must not break the quoted header value
+		var action = (operation[version].action || '').replace(/["\r\n]/g, '');
+		if (version == 'soap12') {
+			// SOAP 1.2 carries the action in the Content-Type header (RFC 3902)
+			request.contentType = 'application/soap+xml; charset=utf-8' + (action ? '; action="' + action + '"' : '');
+		} else {
+			// SOAP 1.1 requires the SOAPAction header, its value is quoted
+			request.contentType = 'text/xml; charset=utf-8';
+			request.headers['SOAPAction'] = '"' + action + '"';
 		}
+		try {
+			request.body = Wsdl.format.xml(Wsdl._generateSoapMessage(ctx, version));
+		} catch (e) {
+			request.body = '<!--' + Wsdl._commentText(e.message) + '-->';
+		}
+	} else if (operation.http) {
+		request.method = (ctx.binding.http && ctx.binding.http.verb) || 'GET';
+		request.url = ((ctx.port.http && ctx.port.http.address) || '') + (operation.http.location || '');
 	}
 	return request;
 };
@@ -166,6 +285,10 @@ Wsdl._attr = function(element, name, ns) {
 
 // Gets child elements by tag name with specified namespace.
 Wsdl._children = function(element, ns, tagName) {
+	// RPC-style WSDLs carry their types on the message parts and may have no
+	// <types> element at all, so the parent is not guaranteed to exist
+	if (!element)
+		return [];
 	var children = element.childNodes;
 	var result = [];
 	for (var i = 0, n = children.length; i < n; ++i) {
@@ -181,16 +304,47 @@ Wsdl._child = function(element, ns, name) {
 	return $(Wsdl._children(element, ns, name)).get(0);
 };
 
-// Resolves namespace of an XML node.
+// Resolves namespace of an XML node. A name without prefix gets the target
+// namespace of the document (used for WSDL names and references).
 Wsdl._resolveNS = function(node, name) {
-	var resolver = node.ownerDocument.createNSResolver(node);
+	name = name || '';
 	var index = name.indexOf(':');
 	var ns, local;
 	if (index == -1) {
 		ns = node.ownerDocument.documentElement.getAttributeNS(null, 'targetNamespace');
-		local= name;
+		local = name;
 	} else {
-		ns = resolver.lookupNamespaceURI(name.substr(0, index));
+		ns = node.lookupNamespaceURI(name.substr(0, index));
+		local = name.substr(index + 1);
+	}
+	return {
+		ns: ns,
+		local: local,
+		full: ns + ':' + local
+	};
+};
+
+// Resolves a QName used in an XML schema (type, base, ref, ...). A name without
+// prefix is in the default namespace; when there is none (or it is the WSDL
+// namespace inherited from the WSDL root, which is a common mistake), the target
+// namespace of the enclosing schema is used.
+Wsdl._resolveSchemaQName = function(node, name) {
+	name = name || '';
+	var index = name.indexOf(':');
+	var ns, local;
+	if (index == -1) {
+		ns = node.lookupNamespaceURI(null);
+		if (!ns || ns == Wsdl.ns.wsdl) {
+			ns = null;
+			for (var e = node; e && e.nodeType == 1; e = e.parentNode)
+				if (e.localName == 'schema' && e.namespaceURI == Wsdl.ns.schema) {
+					ns = e.getAttributeNS(null, 'targetNamespace');
+					break;
+				}
+		}
+		local = name;
+	} else {
+		ns = node.lookupNamespaceURI(name.substr(0, index));
 		local = name.substr(index + 1);
 	}
 	return {
@@ -238,22 +392,22 @@ Wsdl.prototype = {
 	// The XML sample generator.
 	generator: null,
 	
-	// Helper for downloading WSDL-related resources.
-	_ajax: function(options, callback) {
-		var url = options.url;
+	// Helper for downloading WSDL-related resources; already downloaded
+	// resources are taken from the cache.
+	_ajax: function(url, callback) {
 		var resources = this.resources;
-		if (resources.hasOwnProperty(url))
+		if (Object.prototype.hasOwnProperty.call(resources, url)) {
 			callback(null, resources[url]);
-		var me = this;
-		$.ajax($.extend(options, {
-			success: function(data) {
-				resources[options.url] = data;
-				callback(null, data);
-			},
-			error: function() {
-				callback(new Error('Failed to load data from url: ' + options.url));
+			return;
+		}
+		Wsdl.request({ url: url }, function(result) {
+			if (!result.ok) {
+				callback(new Error('Failed to load data from url: ' + url));
+				return;
 			}
-		}));
+			resources[url] = result.text;
+			callback(null, result.text);
+		});
 	},
 	
 	// Calls the function.
@@ -287,43 +441,37 @@ Wsdl.prototype = {
 		return schemas;
 	},
 	
+	// Gets the xsd:import elements of all schemas in the WSDL.
 	_getImports: function() {
-		// shortcuts
-		var ns = Wsdl.ns;
-		var attr = Wsdl._attr;
-		var children = Wsdl._children;
-		var child = Wsdl._child;
-		
 		var result = new Array;
-		var push = Array.prototype.push;
-
-		var xml = this._getXML();
-		var types = child(xml.documentElement, ns.wsdl, 'types');
-		var schema = child(types, ns.schema, 'schema');
-		var xml = this._getXML();
-
-		if (schema)
-			push.apply(result, $(children(schema, Wsdl.ns.schema, 'import')));
-
+		$.each(this._getSchemas(), function() {
+			Array.prototype.push.apply(result, Wsdl._children(this, Wsdl.ns.schema, 'import'));
+		});
 		return result;
 	},
-	
+
 	// Resolves import. Overrride this to cache imports or to modify URL.
-	_resolveImport: function(baseURL, location, ns, callback) {
-		if (!location) {
-			callback(new Error('Missing location.'));
-			return;
-		}
-		var url = Wsdl._combineURL(baseURL, location);
-		this._ajax({
-			url: url,
-			dataType: 'text'
-		}, function(err, data) {
-			callback(err, {
+	// Calls callback(err, imported); imported is null when it failed.
+	_resolveImport: function(url, ns, callback) {
+		var resources = this.resources;
+		this._ajax(url, function(err, data) {
+			if (err) {
+				callback(err, null);
+				return;
+			}
+			var xml = new DOMParser().parseFromString(data, 'text/xml');
+			var root = xml.documentElement;
+			if (!root || root.namespaceURI != Wsdl.ns.schema || root.localName != 'schema') {
+				// keep only valid schemas (the resources are handed over to the editor)
+				delete resources[url];
+				callback(new Error('Not an XML schema: ' + url), null);
+				return;
+			}
+			callback(null, {
 				location: url,
 				ns: ns,
 				text: data,
-				XML: new DOMParser().parseFromString(data, 'text/xml')
+				XML: xml
 			});
 		});
 	},
@@ -332,50 +480,81 @@ Wsdl.prototype = {
 	_resolveImports: function(baseURL, imports, callback) {
 		var result = new Array;
 
-		// there are no imports to resolve		
-		if (!imports.length) {
+		// collect the URLs to download (each only once)
+		var toLoad = new Array;
+		var seen = new Object;
+		for (var i = 0, n = imports.length; i < n; ++i) {
+			var loc = imports[i].getAttributeNS(null, 'schemaLocation');
+			if (!loc)
+				continue;
+			var url = Wsdl._resolveURL(baseURL, loc);
+			if (!url) {
+				console.warn('Wizdler: import was skipped (not allowed location):', loc);
+				continue;
+			}
+			if (seen.hasOwnProperty(url))
+				continue;
+			seen[url] = true;
+			toLoad.push({
+				url: url,
+				ns: imports[i].getAttributeNS(null, 'namespace')
+			});
+		}
+
+		// there are no imports to resolve
+		if (!toLoad.length) {
 			callback(result);
 			return;
 		}
 
 		var count = 0;
-		var parser = new DOMParser;
 		var done = function(err, imported) {
+			if (err)
+				console.warn('Wizdler:', err.message);
 			if (imported)
 				result.push(imported);
-			if (++count == imports.length)
+			if (++count == toLoad.length)
 				callback(result);
 		};
-		var me = this;
-		for (var i = 0, n = imports.length; i < n; ++i) {
-			var loc = imports[i].getAttributeNS(null, 'schemaLocation');
-			var ns = imports[i].getAttributeNS(null, 'namespace')
-			me._resolveImport(baseURL, loc, ns, done);
-		}
+		for (var i = 0, n = toLoad.length; i < n; ++i)
+			this._resolveImport(toLoad[i].url, toLoad[i].ns, done);
 	},
 
-	// Parses the schema from the WSDL.	
+	// Parses the schema from the WSDL. Downloads the imported XSD files first.
 	_parseSchema: function(url, callback, scope, args) {
 		scope = scope || this;
-		
+
 		// if already loaded, just call the callback
 		if (this._loaded) {
 			this._apply(callback, scope, args);
 			return;
 		}
 
-		// mark as loaded
-		this._loaded = true;
+		// if it is being loaded, call the callback when it is done
+		if (this._pending) {
+			this._pending.push([callback, scope, args]);
+			return;
+		}
+		this._pending = [[callback, scope, args]];
 
 		// resolve imports
 		var me = this;
 		var schemas = this._getSchemas();
 		var imports = this._getImports();
 
-		this._resolveImports(Wsdl._getDirectory(url), imports, function(imports) {
+		this._resolveImports(url, imports, function(imports) {
 			Array.prototype.push.apply(me.imports, imports);
-			me.generator = new XmlSampleGenerator(me.targetNamespace, schemas, imports);
-			me._apply(callback, scope, args);
+			try {
+				me.generator = new XmlSampleGenerator(me.targetNamespace, schemas, imports);
+			} catch (e) {
+				console.error('Wizdler: XML schema could not be processed:', e);
+				me.generator = null;
+			}
+			me._loaded = true;
+			var pending = me._pending;
+			me._pending = null;
+			for (var i = 0, n = pending.length; i < n; ++i)
+				me._apply(pending[i][0], pending[i][1], pending[i][2]);
 		});
 	},
 
@@ -403,18 +582,18 @@ Wsdl.prototype = {
 			var header = {
 				message: Wsdl._resolveNS(this, attr(this, 'message')),
 				parts: attr(this, 'part'),
-				use: attr(body, 'use'),
-				encodingStyle: attr(body, 'encodingStyle'),
-				namespace: attr(body, 'namespace'),
+				use: attr(this, 'use'),
+				encodingStyle: attr(this, 'encodingStyle'),
+				namespace: attr(this, 'namespace'),
 				faults: new Array
 			};
 			$.each(children(this, soapNs, 'headerfault'), function() {
 				var fault = {
 					message: attr(this, 'message'),
 					parts: attr(this, 'part'),
-					use: attr(body, 'use'),
-					encodingStyle: attr(body, 'encodingStyle'),
-					namespace: attr(body, 'namespace')
+					use: attr(this, 'use'),
+					encodingStyle: attr(this, 'encodingStyle'),
+					namespace: attr(this, 'namespace')
 				};
 				header.faults.push(fault);
 			});

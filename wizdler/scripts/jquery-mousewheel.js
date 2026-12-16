@@ -52,9 +52,10 @@ function handler(event) {
     event = $.event.fix(orgEvent);
     event.type = "mousewheel";
     
-    // Old school scrollwheel delta
-    if ( event.wheelDelta ) { delta = event.wheelDelta/120; }
-    if ( event.detail     ) { delta = -event.detail/3; }
+    // Old school scrollwheel delta (read from the native event, jQuery 3
+    // does not copy these properties)
+    if ( orgEvent.wheelDelta ) { delta = orgEvent.wheelDelta/120; }
+    if ( orgEvent.detail     ) { delta = -orgEvent.detail/3; }
     
     // New school multidimensional scroll (touchpads) deltas
     deltaY = delta;
@@ -72,7 +73,8 @@ function handler(event) {
     // Add event and delta to the front of the arguments
     args.unshift(event, delta, deltaX, deltaY);
     
-    return $.event.handle.apply(this, args);
+    // $.event.handle was removed in jQuery 1.9
+    return ($.event.dispatch || $.event.handle).apply(this, args);
 }
 
 })(jQuery);

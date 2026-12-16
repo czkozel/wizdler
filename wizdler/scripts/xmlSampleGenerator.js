@@ -3,13 +3,10 @@ function XmlQualifiedName(ns, localName) {
 	this.localName = localName;
 };
 XmlQualifiedName.fromElement = function(el, name) {
-	var resolver = el.ownerDocument.createNSResolver(el);
-	var arr = name.split(':');
-	if (arr.length != 2)
+	if (!name || name.split(':').length > 2)
 		throw new Error('Invalid qualified name: ' + name);
-	var ns = resolver.lookupNamespaceURI(arr[0]);
-	var localName = arr[1];
-	return new XmlQualifiedName(ns, localName);
+	var qname = Wsdl._resolveSchemaQName(el, name);
+	return new XmlQualifiedName(qname.ns, qname.local);
 };
 XmlQualifiedName.prototype = {
 	toString: function() {
@@ -44,15 +41,46 @@ function XmlSampleGenerator(targetNamespace, schemas, imports) {
 }
 
 XmlSampleGenerator.prototype = {
+	// Generates the XML document for the global element.
 	writeXml: function(rootName) {
-		this.elementTypesProcessed = new Array;
+		this.elementTypesProcessed = new Map;
 		var schemaEl = this.findRootSchemaElement(rootName);
 		var root = this.generateElement(schemaEl);
 		if (!root)
 			throw new Error('Schema did not lead to generation of a valid XML document.');
+		return this.writeInstance(root);
+	},
+
+	// Generates the XML document for an element with specified name and type
+	// (used for message parts that refer to a type instead of an element).
+	//   ns: namespace of the element (null for unqualified)
+	//   type: { ns, local } qualified name of the type
+	writeTypeXml: function(ns, name, type) {
+		this.elementTypesProcessed = new Map;
+		var root = new InstanceElement(new XmlQualifiedName(ns, name));
+		if (!type) {
+			root.valueGenerator = XmlValueGenerator.anyGenerator;
+		} else if (type.ns == Wsdl.ns.schema) {
+			root.valueGenerator = XmlValueGenerator.createGenerator(type.local, this.listLength);
+		} else {
+			var schemaType = this.findGlobalType(new XmlQualifiedName(type.ns, type.local));
+			if (typeof schemaType != 'string' && this.isComplexType(schemaType)) {
+				var isAbstract = schemaType.getAttributeNS(null, 'abstract');
+				if (isAbstract != '1' && isAbstract != 'true')
+					this.processComplexType(schemaType, root);
+			} else {
+				root.valueGenerator = XmlValueGenerator.createGenerator(this.getSimpleDataType(schemaType), this.listLength);
+			}
+		}
+		return this.writeInstance(root);
+	},
+
+	// Writes the instance tree as XML document.
+	writeInstance: function(root) {
 		this.instanceElementsProcessed = new Object;
 		this.instanceElementsProcessed[root] = root;
-		var doc = document.implementation.createDocument(root.qname.ns, root.qname.localName, null);
+		// unqualified elements are not preserved in Chrome's XMLSerializer, so do some workaround
+		var doc = document.implementation.createDocument(root.qname.ns === null ? '\0' : root.qname.ns, root.qname.localName, null);
 		//this.processElementAttrs(doc.documentElement, root);
 		//this.processComment(doc.documentElement, root);
 		//this.checkIfMixed(doc.documentElement, root);
@@ -140,11 +168,13 @@ XmlSampleGenerator.prototype = {
 			globalDecl = this.findGlobalElement(XmlQualifiedName.fromElement(schemaEl, ref));
 		if (this.isAbstract(globalDecl))
 			return null;
-		var elem = this.elementTypesProcessed[globalDecl.dataIndex];
+		// the element is being generated already (recursive schema): add only
+		// an empty copy when it is required, otherwise skip it
+		var elem = this.elementTypesProcessed.get(globalDecl);
 		if (elem != null) {
 			var minOccurs = this.getMinOccurs(schemaEl);
 			var maxOccurs = this.getMaxOccurs(schemaEl);
-			if (!any && minOccurs > 0)
+			if (!any && minOccurs > 0 && parentEl)
 				parentEl.addChild(elem.clone(this.getOccurs(minOccurs, maxOccurs)));
 			return null;
 		}
@@ -158,7 +188,7 @@ XmlSampleGenerator.prototype = {
 			parentEl.addChild(elem);
 		// get minOccurs, maxOccurs alone from the current particle, everything else pick up from globalDecl
 		var minOccurs = this.getMinOccurs(any || schemaEl);
-		var maxOccurs = this.getMinOccurs(any || schemaEl);
+		var maxOccurs = this.getMaxOccurs(any || schemaEl);
 		var occurs = this.getOccurs(minOccurs, maxOccurs);
 		var defaultValue = globalDecl.getAttributeNS(null, 'default');
 		var fixedValue = globalDecl.getAttributeNS(null, 'fixed');
@@ -167,8 +197,7 @@ XmlSampleGenerator.prototype = {
 		if (schemaType == this.anyType) {
 			elem.valueGenerator = XmlValueGenerator.anyGenerator;
 		} else if (this.isComplexType(schemaType)) {
-			globalDecl.dataIndex = this.elementTypesProcessed.length;
-			this.elementTypesProcessed[globalDecl.dataIndex] = elem;
+			this.elementTypesProcessed.set(globalDecl, elem);
 			var isAbstract = schemaType.getAttributeNS(null, 'abstract');
 			if (isAbstract != '1' && isAbstract != 'true') {
 				//elem.isMixed = schemaType.isMixed;
@@ -180,6 +209,7 @@ XmlSampleGenerator.prototype = {
 					this.processComplexType(schemaType, elem);
 				}*/
 			}
+			this.elementTypesProcessed.delete(globalDecl);
 		} else { // simpleType
 			var dataType = this.getSimpleDataType(schemaType);
 			elem.valueGenerator = XmlValueGenerator.createGenerator(dataType, this.listLength, minOccurs);
@@ -303,7 +333,7 @@ XmlSampleGenerator.prototype = {
 	getSchemaType: function(el, attrName) {
 		var type = el.getAttributeNS(null, attrName);
 		if (type) {
-			var typeNS = Wsdl._resolveNS(el, type);
+			var typeNS = Wsdl._resolveSchemaQName(el, type);
 			if (typeNS.ns == Wsdl.ns.schema)
 				return typeNS.local;
 			typeNS.localName = typeNS.local;
@@ -489,6 +519,17 @@ define({
 	toString: function() {
 		return this.constructor.name + this.id;
 	},
+	// Creates a copy without children (used for recursive elements).
+	clone: function(occurs) {
+		var copy = new InstanceElement(this.qname);
+		copy.occurs = occurs;
+		copy.valueGenerator = this.valueGenerator;
+		copy.isFixed = this.isFixed;
+		copy.fixedValue = this.fixedValue;
+		copy.hasDefault = this.hasDefault;
+		copy.defaultValue = this.defaultValue;
+		return copy;
+	},
 	isMixed: false,
 	isNillable: false,
 	genNil: true,
@@ -508,7 +549,7 @@ function define(name, props) {
 		ctor = props.constructor;
 		delete props.constructor;
 	} else
-		ctor = new Function;
+		ctor = function() {};
 	if (props.hasOwnProperty('prototype')) {
 		proto = props.prototype;
 		delete props.prototype;
