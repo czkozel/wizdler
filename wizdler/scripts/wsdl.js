@@ -61,11 +61,24 @@ Wsdl._resolveURL = function(baseURL, location) {
 	return url.href;
 };
 
-// Sends an HTTP request using XMLHttpRequest. Works for file:// URLs too (when
-// the access to file URLs is allowed for the extension), where XHR reports
-// status 0 on success.
-//   opts: { url, method, headers, contentType, body }
+// Checks whether both URLs are http(s) URLs of the same origin.
+Wsdl.sameOrigin = function(url1, url2) {
+	try {
+		var a = new URL(url1);
+		var b = new URL(url2);
+		return /^https?:$/.test(a.protocol) && a.origin === b.origin;
+	} catch (e) {
+		return false;
+	}
+};
+
+// Sends an HTTP request.
+//   opts: { url, method, headers, contentType, body, credentials }
+//     credentials: 'include' sends cookies and HTTP authentication, otherwise
+//     they are never sent (default)
 //   callback(result): result = { ok, status, statusText, text, contentType }
+// http(s) requests never send the Referer header (it would reveal the ID of
+// the extension) and are not cached.
 Wsdl.request = function(opts, callback) {
 	var done = false;
 	var finish = function(result) {
@@ -77,40 +90,79 @@ Wsdl.request = function(opts, callback) {
 	var fail = function(message) {
 		finish({ ok: false, status: 0, statusText: message, text: '', contentType: null });
 	};
-	var isFile = /^file:/i.test(opts.url);
+
+	if (/^file:/i.test(opts.url)) {
+		Wsdl._requestFile(opts, finish, fail);
+		return;
+	}
+	if (!/^https?:/i.test(opts.url)) {
+		fail('Unsupported address');
+		return;
+	}
+
+	var headers = new Object;
+	if (opts.headers)
+		for (var x in opts.headers)
+			if (Object.prototype.hasOwnProperty.call(opts.headers, x))
+				headers[x] = opts.headers[x];
+	if (opts.contentType)
+		headers['Content-Type'] = opts.contentType;
+
+	var response;
+	try {
+		fetch(opts.url, {
+			method: opts.method || 'GET',
+			headers: headers,
+			body: opts.body == null ? undefined : opts.body,
+			credentials: opts.credentials === 'include' ? 'include' : 'omit',
+			referrerPolicy: 'no-referrer',
+			cache: 'no-store',
+			redirect: 'follow'
+		}).then(function(res) {
+			response = res;
+			return res.text();
+		}).then(function(text) {
+			finish({
+				ok: response.ok,
+				status: response.status,
+				statusText: response.statusText,
+				text: text,
+				contentType: response.headers.get('Content-Type')
+			});
+		}, function(e) {
+			fail((e && e.message) || 'Network error');
+		});
+	} catch (e) {
+		fail(e.message);
+	}
+};
+
+// Reads a local file (file:// URL) using XMLHttpRequest; fetch() does not
+// support file URLs. Works only when the access to file URLs is allowed for
+// the extension; XHR reports status 0 on success.
+Wsdl._requestFile = function(opts, finish, fail) {
 	var xhr = new XMLHttpRequest;
 	try {
-		xhr.open(opts.method || 'GET', opts.url, true);
-		if (opts.contentType)
-			xhr.setRequestHeader('Content-Type', opts.contentType);
-		var headers = opts.headers;
-		if (headers)
-			for (var x in headers)
-				if (Object.prototype.hasOwnProperty.call(headers, x))
-					xhr.setRequestHeader(x, headers[x]);
+		xhr.open('GET', opts.url, true);
 	} catch (e) {
 		fail(e.message);
 		return;
 	}
 	xhr.onload = function() {
 		var text = xhr.responseText || '';
-		var ok = (xhr.status >= 200 && xhr.status < 300) || (isFile && xhr.status === 0 && text !== '');
 		finish({
-			ok: ok,
+			ok: (xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && text !== ''),
 			status: xhr.status,
 			statusText: xhr.statusText,
 			text: text,
-			contentType: xhr.getResponseHeader('Content-Type')
+			contentType: null
 		});
 	};
 	xhr.onerror = function() {
-		fail('Network error');
-	};
-	xhr.ontimeout = function() {
-		fail('Timeout');
+		fail('The file could not be read (is the access to file URLs allowed?)');
 	};
 	try {
-		xhr.send(opts.body == null ? null : opts.body);
+		xhr.send(null);
 	} catch (e) {
 		fail(e.message);
 	}
@@ -393,14 +445,18 @@ Wsdl.prototype = {
 	generator: null,
 	
 	// Helper for downloading WSDL-related resources; already downloaded
-	// resources are taken from the cache.
+	// resources are taken from the cache. Cookies are sent only to the site
+	// the WSDL comes from.
 	_ajax: function(url, callback) {
 		var resources = this.resources;
 		if (Object.prototype.hasOwnProperty.call(resources, url)) {
 			callback(null, resources[url]);
 			return;
 		}
-		Wsdl.request({ url: url }, function(result) {
+		Wsdl.request({
+			url: url,
+			credentials: Wsdl.sameOrigin(url, this.url) ? 'include' : 'omit'
+		}, function(result) {
 			if (!result.ok) {
 				callback(new Error('Failed to load data from url: ' + url));
 				return;

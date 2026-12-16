@@ -1,3 +1,15 @@
+1.6
+	- Removed old third-party scripts (Bootstrap 2 plugins, JSZip, antiscroll,
+	  jquery-mousewheel, jquery-throttle): tabs, menu and ZIP download are
+	  implemented in a few lines, the popup uses native scrolling
+	- Stricter content security policy (only own files, no remote content,
+	  no frames, no workers, forms only to PayPal)
+	- Cookies and HTTP authentication are sent only to the site the WSDL comes
+	  from; for other sites they can be turned on in the editor menu
+	- The editor highlights the address when the request goes to another site
+	- The Referer header is never sent; responses are not cached
+	- The content script ignores ordinary HTML pages
+	- ZIP download: file names without doubled extension
 1.5
 	- Based on the Manifest V3 version of the original project
 	- The popup hands the WSDL and XSD files over to the editor, so the editor

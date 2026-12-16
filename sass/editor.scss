@@ -83,3 +83,9 @@ form.paypal {
 	padding: 8px 12px;
 	color: #888;
 }
+
+.address-bar #address.warning {
+	border-color: #f89406;
+	-webkit-box-shadow: inset 0 0 0 1px #f89406;
+	box-shadow: inset 0 0 0 1px #f89406;
+}

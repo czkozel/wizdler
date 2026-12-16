@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html class="bootstrap"><head>
 	<meta charset="utf-8" />
+	<meta name="referrer" content="no-referrer" />
 	<title>Editor</title>
 	<link rel="stylesheet" href="stylesheets/bootstrap.css" />
 	<link rel="stylesheet" href="stylesheets/bootstrap-responsive.css" />
@@ -18,8 +19,10 @@
 		<div class="input-append dropdown">
 			<input type="text" id="address" spellcheck="false" autocorrect="off" size="80" />
 			<input id="go" type="button" value="Go" class="btn" />
-			<span class="btn dropdown-toggle" data-toggle="x-dropdown"><span class="caret"></span></span>
+			<span class="btn dropdown-toggle"><span class="caret"></span></span>
 			<ul class="dropdown-menu">
+				<li><a href="#credentials" title="Cookies and HTTP authentication are always sent to the site the WSDL comes from. Turn this on to send them to other sites too."><i id="credentials-check" class="icon-ok invisible"></i> Send cookies to other sites</a></li>
+				<li class="divider"></li>
 				<li><a href="#exit"><i class="icon-off"></i> Exit</a></li>
 			</ul>
 		</div>
@@ -45,8 +48,6 @@
 	<script src="scripts/ace/ace.js"></script>
 	<script src="scripts/ace/theme-vs.js"></script>
 	<script src="scripts/ace/mode-xml.js"></script>
-	<script src="scripts/bootstrap-dropdown.js"></script>
-	<script src="scripts/bootstrap-tab.js"></script>
 	<script src="scripts/vkbeautify.js"></script>
 	<script src="scripts/xmlSampleGenerator.js"></script>
 	<script src="scripts/wsdl.js"></script>

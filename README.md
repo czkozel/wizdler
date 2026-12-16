@@ -20,6 +20,12 @@ Storage
 We do not collect nor send any information. Requests are sent only to the
 addresses from the WSDL (or the address you enter in the editor).
 
+Cookies and HTTP authentication are sent only to the site the WSDL comes from.
+When the editor sends a request to another site, the address is highlighted and
+no cookies are sent, unless you turn on *Send cookies to other sites* in the
+menu next to the Go button (for the current editor tab only). The Referer
+header is never sent.
+
 To use Wizdler with local WSDL files (`file://`), enable *Allow access to file
 URLs* in the extension details. Imported XSD files are read from the local disk
 only when the WSDL itself is a local file.
@@ -34,9 +40,7 @@ only when the WSDL itself is a local file.
 ## Credits
 
 -	Ace - Ajax.org Cloud9 Editor for editing the request with syntax highlighting.
--	Bootstrap, from Twitter - Simple and flexible HTML, CSS, and Javascript for popular user interface components and interactions.
+-	Bootstrap, from Twitter - CSS styles of the editor.
 -	jQuery - Fast and concise JavaScript Library that simplifies HTML document traversing, event handling, animating, and Ajax interactions for rapid web development.
--	JSZip - A JavaScript class for generating ZIP files.
 -	vkBeautify - JavaScript plugin to pretty-print or minify text in XML, JSON and CSS formats.
--	Antiscroll - OS X Lion style cross-browser native scrolling on the web that gets out of the way.
 -	Equivalent XML JS - Equivalent XML JS is designed to ease the process of testing XML output.

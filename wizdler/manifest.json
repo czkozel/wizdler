@@ -1,6 +1,6 @@
 {
 	"name": "Wizdler",
-	"version": "1.5",
+	"version": "1.6",
 	"manifest_version": 3,
 	"minimum_chrome_version": "102",
 	"description": "Parses the WSDL files and generates SOAP messages for you.",
@@ -29,6 +29,6 @@
 		"<all_urls>"
 	],
 	"content_security_policy": {
-		"extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+		"extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src http: https: file:; frame-src 'none'; worker-src 'none'; form-action https://www.paypal.com"
 	}
 }

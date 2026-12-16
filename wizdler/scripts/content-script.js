@@ -4,6 +4,10 @@
 		xhtml: 'http://www.w3.org/1999/xhtml'
 	};
 
+	// WSDL is an XML document; ordinary web pages are not inspected at all
+	if (document.contentType === 'text/html')
+		return;
+
 	var xmlContent = getXmlContent();
 
 	if (xmlContent) {

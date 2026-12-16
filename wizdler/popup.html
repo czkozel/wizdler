@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html class="bootstrap"><head>
 	<meta charset="utf-8" />
+	<meta name="referrer" content="no-referrer" />
 	<title>Service Tester</title>
-	<link rel="stylesheet" href="stylesheets/antiscroll.css" />
 <style>
 html { font-family: sans-serif; font-size: 13px; overflow: hidden; }
 body { padding: 0; margin: 0; }
@@ -19,16 +19,14 @@ ul.collapsible>li.collapsed>ul { display: none; }
 li>span:first-child { background-image: url(images/wsdl.png); }
 li li>span:first-child { background-image: url(images/binding.png); }
 li li li>a:first-child { background-image: url(images/operation.png); }
-body.scroller { width: 300px; max-height: 200px; overflow: hidden; }
+body { width: 300px; }
+#tree { max-height: 300px; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
 p.message { width: 280px; margin: 8px; }
 </style>
 <script src="scripts/jquery.min.js"></script>
-<script src="scripts/jquery-mousewheel.js"></script>
-<script src="scripts/jquery-throttle.js"></script>
 <script src="scripts/xmlSampleGenerator.js"></script>
-<script src="scripts/antiscroll.js"></script>
 <script src="scripts/vkbeautify.js"></script>
-<script src="scripts/jszip.js"></script>
+<script src="scripts/zip.js"></script>
 <script src="scripts/wsdl.js"></script>
 <script src="scripts/popup.js"></script>
 </head><body>

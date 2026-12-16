@@ -9,26 +9,6 @@ var App = {
 		});
 	},
 
-	// Initializes scroller.
-	initializeScroller: function() {
-		$('body').addClass('scroller');
-		$('#tree').wrap(
-			$('<div class="antiscroll-wrap">')
-				.append($('<div class="antiscroll-inner">'))
-		);
-		setTimeout(function() {
-			var scroller = $('.antiscroll-wrap').antiscroll().data('antiscroll');
-			var resize = function() {
-				scroller.inner
-					.width($(window).width())
-					.height($(window).height());
-				scroller.refresh();
-			};
-			$(window).resize(resize);
-			resize();
-		}, 500);
-	},
-
 	// Downloads data interactively.
 	downloadFile: function(name, data) {
 		// if in extension, the content page must download the file
@@ -178,9 +158,6 @@ var App = {
 		$servicesUl.appendTo($('#tree'));
 		if (!wsdl.services.length)
 			App.showMessage('No services were found in the WSDL.');
-
-		if (chrome.tabs)
-			App.initializeScroller();
 	},
 
 	// Opens an editor.
@@ -219,11 +196,15 @@ var App = {
 	
 	generateFilename: function(names, url, ext) {
 		var i = 0;
-		var name = App.getFilenameFromURL(url);
-		if (!name)
-			name = 'file';
+		var base = App.getFilenameFromURL(url);
+		// do not double the extension (service.wsdl -> service.wsdl.wsdl)
+		if (base.toLowerCase().substr(-ext.length) == ext)
+			base = base.substr(0, base.length - ext.length);
+		if (!base)
+			base = 'file';
+		var name = base;
 		while (names.hasOwnProperty(name + ext))
-			name = name + '.' + (++i);
+			name = base + '.' + (++i);
 		names[name + ext] = true;
 		return name + ext;
 	},
@@ -245,11 +226,11 @@ var App = {
 
 				var gen = App.generateFilename;
 				var names = new Object;
-				var zip = new JSZip();
+				var zip = new Zip;
 				zip.file(gen(names, url, '.wsdl'), wsdl.text || '');
 				for (var i = 0, imports = wsdl.imports, n = imports.length; i < n; ++i)
 					zip.file(gen(names, imports[i].location, '.xsd'), imports[i].text || '');
-				wsdl.zip = 'data:application/zip;base64,' + zip.generate();
+				wsdl.zip = zip.toDataURL();
 				App.downloadFile(zipName, wsdl.zip);
 			});
 		});

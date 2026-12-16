@@ -9,18 +9,66 @@ var App = {
 		};
 	},
 
+	// whether cookies and HTTP authentication are sent to other sites than the
+	// one the WSDL comes from (off by default, set in the menu, per tab)
+	sendCredentials: false,
+
 	setStatus: function(text) {
 		$('#status').text(text || '');
 	},
 
+	// Shows the tab (request or response).
+	showTab: function(id) {
+		$('.tab-content > .tab-pane').removeClass('active');
+		$('#' + id).addClass('active');
+		$('.nav-tabs > li').removeClass('active');
+		$('.nav-tabs a[href="#' + id + '"]').parent().addClass('active');
+	},
+
 	showRequestBody: function() {
-		$('.nav-tabs a[href="#request"]').tab('show');
+		this.showTab('request');
 		this.requestEditor.resize();
 	},
 
 	showResponseBody: function() {
-		$('.nav-tabs a[href="#response"]').tab('show');
+		this.showTab('response');
 		this.responseEditor.resize();
+	},
+
+	// Opens or closes the menu next to the Go button.
+	onMenuToggleClick: function(e) {
+		e.preventDefault();
+		e.stopPropagation();
+		$(e.currentTarget).parent().toggleClass('open');
+	},
+
+	closeMenu: function() {
+		$('.dropdown.open').removeClass('open');
+	},
+
+	onCredentialsClick: function(e) {
+		e.preventDefault();
+		this.sendCredentials = !this.sendCredentials;
+		$('#credentials-check').toggleClass('invisible', !this.sendCredentials);
+		this.updateAddressWarning();
+	},
+
+	// Marks the address when the request goes to another site than the one
+	// the WSDL comes from.
+	updateAddressWarning: function() {
+		var address = String($('#address').val() || '').trim();
+		var other = /^https?:\/\//i.test(address) && !Wsdl.sameOrigin(address, this.url);
+		var title = '';
+		if (other) {
+			var host = '';
+			try {
+				host = new URL(address).host;
+			} catch (e) {
+			}
+			title = 'The request goes to another site (' + host + ') than the WSDL comes from. ' +
+				(this.sendCredentials ? 'Cookies are sent (turned on in the menu).' : 'Cookies are not sent.');
+		}
+		$('#address').toggleClass('warning', other).attr('title', title);
 	},
 
 	onShowRequestClick: function(e) {
@@ -126,7 +174,9 @@ var App = {
 			method: method,
 			contentType: hasBody ? (this.request.contentType || 'text/xml; charset=utf-8') : null,
 			headers: this.request.headers,
-			body: hasBody ? this.request.body : null
+			body: hasBody ? this.request.body : null,
+			// cookies go only to the site of the WSDL, unless allowed in the menu
+			credentials: this.sendCredentials || Wsdl.sameOrigin(url, this.url) ? 'include' : 'omit'
 		}, function(result) {
 			me.busy = false;
 			$('#go').prop('disabled', false);
@@ -180,6 +230,7 @@ var App = {
 		this.request = Wsdl.generateRequest(ctx);
 		$('#method').val(this.request.method);
 		$('#address').val(this.request.url);
+		this.updateAddressWarning();
 		this.requestEditor.getSession().setValue(this.request.body);
 		this.setStatus('');
 		this.showRequestBody();
@@ -250,16 +301,24 @@ var App = {
 	},
 
 	run: function() {
-		$('#go').click(this.bind('onGoClick'));
-		$('a[href="#request"]').click(this.bind('onShowRequestClick'));
-		$('a[href="#response"]').click(this.bind('onShowResponseClick'));
-		$('a[href="#exit"]').click(this.bind('onExitClick'));
-		$('.dropdown-toggle').dropdown();
+		var me = this;
+		$('#go').on('click', this.bind('onGoClick'));
+		$('a[href="#request"]').on('click', this.bind('onShowRequestClick'));
+		$('a[href="#response"]').on('click', this.bind('onShowResponseClick'));
+		$('a[href="#exit"]').on('click', this.bind('onExitClick'));
+		$('a[href="#credentials"]').on('click', this.bind('onCredentialsClick'));
+		$('.dropdown-toggle').on('click', this.bind('onMenuToggleClick'));
+		$('#address').on('input', this.bind('updateAddressWarning'));
+		// close the menu on any click outside of the toggle or on Escape
+		$(document).on('click', this.bind('closeMenu'));
+		$(document).on('keydown', function(e) {
+			if (e.key === 'Escape')
+				me.closeMenu();
+		});
 
 		this.requestEditor = this.createEditor('request');
 		this.responseEditor = this.createEditor('response');
 
-		var me = this;
 		var args = this.parseArgs();
 		if (!args.wsdl)
 			return;
@@ -288,7 +347,8 @@ var App = {
 				me.showError('Unsupported WSDL address: ' + args.wsdl);
 				return;
 			}
-			Wsdl.request({ url: args.wsdl }, function(result) {
+			// it is the site of the WSDL, so cookies may be sent
+			Wsdl.request({ url: args.wsdl, credentials: 'include' }, function(result) {
 				if (result.ok)
 					start(result.text);
 				else
